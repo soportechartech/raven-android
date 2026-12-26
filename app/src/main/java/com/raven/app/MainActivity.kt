@@ -1,15 +1,22 @@
 package com.raven.app
 
 import android.annotation.SuppressLint
+import android.app.PictureInPictureParams
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -22,6 +29,7 @@ import android.widget.LinearLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -32,6 +40,7 @@ import java.net.URL
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var splashOverlay: View
@@ -40,8 +49,9 @@ class MainActivity : AppCompatActivity() {
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var isLightTheme: Boolean = false
 
-    // Dominios permitidos dentro de la app (bloquea redirecciones a popups/spam externos).
+    // Dominios principales permitidos en el marco superior del WebView.
     private val allowedInternalHosts = setOf(
         "raven.wuaze.com",
         "peeplayer.com",
@@ -50,33 +60,53 @@ class MainActivity : AppCompatActivity() {
         "peestream.com"
     )
 
-    // Dominios externos legítimos que se abren en el navegador / app nativa (tráilers, descargas).
+    // Dominios externos seguros que se abren fuera de la app (tráilers, descargas oficiales).
     private val allowedExternalHosts = setOf(
         "youtube.com",
         "youtu.be",
+        "vimeo.com",
         "github.com",
-        "objects.githubusercontent.com"
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com"
     )
+
+    // Esquemas externos seguros para compartir o contactar.
+    private val allowedExternalSchemes = setOf("whatsapp", "tg", "mailto")
+
+    private val playerRouteRegex = Regex("^/(peliculas|series|miniseries)/.+")
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.activity_main)
 
+        rootContainer = findViewById(R.id.rootContainer)
         webView = findViewById(R.id.webView)
         swipeRefresh = findViewById(R.id.swipeRefresh)
         splashOverlay = findViewById(R.id.splashOverlay)
         offlineLayout = findViewById(R.id.offlineLayout)
         fullscreenContainer = findViewById(R.id.fullscreenContainer)
 
+        setupEdgeToEdgeInsets()
+        applyThemeChrome(light = false)
+
         findViewById<Button>(R.id.retryButton).setOnClickListener {
             offlineLayout.visibility = View.GONE
             webView.visibility = View.VISIBLE
-            webView.reload()
+            val currentUrl = webView.url
+            if (currentUrl.isNullOrBlank() || currentUrl == "about:blank") {
+                webView.loadUrl(BuildConfig.SITE_URL)
+            } else {
+                webView.reload()
+            }
         }
 
         swipeRefresh.setColorSchemeColors(0xFF8B5CF6.toInt())
         swipeRefresh.setProgressBackgroundColorSchemeColor(0xFF16161D.toInt())
+        swipeRefresh.setOnChildScrollUpCallback { _, _ ->
+            webView.scrollY > 0 || customView != null
+        }
         swipeRefresh.setOnRefreshListener {
             webView.reload()
         }
@@ -90,7 +120,7 @@ class MainActivity : AppCompatActivity() {
         settings.allowContentAccess = false
         settings.loadWithOverviewMode = true
         settings.useWideViewPort = true
-        settings.setSupportMultipleWindows(false)
+        settings.setSupportMultipleWindows(true)
         settings.javaScriptCanOpenWindowsAutomatically = false
         settings.cacheMode = WebSettings.LOAD_DEFAULT
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -101,19 +131,43 @@ class MainActivity : AppCompatActivity() {
             setAcceptThirdPartyCookies(webView, true)
         }
 
+        webView.addJavascriptInterface(RavenBridge(), "RavenApp")
+
+        webView.setDownloadListener { url, _, _, _, _ ->
+            if (!url.isNullOrBlank() && url.startsWith("https://")) {
+                val uri = Uri.parse(url)
+                val host = (uri.host ?: "").lowercase()
+                if (isHostAllowed(host, allowedInternalHosts) || isHostAllowed(host, allowedExternalHosts)) {
+                    openExternalUri(uri)
+                }
+            }
+        }
+
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return true
-                val host = (uri.host ?: "").lowercase()
+                val scheme = (uri.scheme ?: "").lowercase()
 
-                if (uri.scheme !in listOf("http", "https")) {
+                // Permite redirecciones HTTP(S) dentro de iframes (mirrors PeeStream, YouTube Shorts, Vimeo, CDNs)
+                // pero bloquea esquemas maliciosos (intent://, market://) desde anuncios en iframes.
+                if (request.isForMainFrame == false) {
+                    return scheme !in listOf("http", "https")
+                }
+
+                if (scheme in allowedExternalSchemes) {
+                    openExternalUri(uri)
                     return true
                 }
+                if (scheme !in listOf("http", "https")) {
+                    return true
+                }
+
+                val host = (uri.host ?: "").lowercase()
                 if (isHostAllowed(host, allowedInternalHosts)) {
                     return false
                 }
                 if (isHostAllowed(host, allowedExternalHosts)) {
-                    startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    openExternalUri(uri)
                     return true
                 }
                 // Bloquea redirecciones a sitios publicitarios o popups externos.
@@ -123,15 +177,22 @@ class MainActivity : AppCompatActivity() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 offlineLayout.visibility = View.GONE
                 webView.visibility = View.VISIBLE
+                updateSwipeRefreshEnabled(url)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 swipeRefresh.isRefreshing = false
+                updateSwipeRefreshEnabled(url)
                 if (splashOverlay.visibility == View.VISIBLE) {
                     splashOverlay.animate().alpha(0f).setDuration(260).withEndAction {
                         splashOverlay.visibility = View.GONE
                     }.start()
                 }
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                updateSwipeRefreshEnabled(url)
             }
 
             override fun onReceivedError(
@@ -149,6 +210,30 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                // Solo permite abrir target="_blank" cuando el usuario toca un enlace externo seguro
+                // (ej. tráiler en YouTube o descarga en GitHub). Bloquea popups publicitarios.
+                if (isUserGesture && view != null) {
+                    val hit = view.hitTestResult
+                    val extra = hit.extra
+                    if (!extra.isNullOrBlank() && (extra.startsWith("https://") || extra.startsWith("http://"))) {
+                        val uri = Uri.parse(extra)
+                        val host = (uri.host ?: "").lowercase()
+                        if (isHostAllowed(host, allowedExternalHosts)) {
+                            openExternalUri(uri)
+                        } else if (isHostAllowed(host, allowedInternalHosts)) {
+                            view.loadUrl(extra)
+                        }
+                    }
+                }
+                return false
+            }
+
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                 if (view == null) return
                 if (customView != null) {
@@ -166,7 +251,13 @@ class MainActivity : AppCompatActivity() {
                 )
                 fullscreenContainer.visibility = View.VISIBLE
                 swipeRefresh.isEnabled = false
-                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                // En Mini Series IA (9:16 vertical) permite rotar libremente; en películas/series prioriza horizontal.
+                val isMiniSeries = (webView.url ?: "").contains("/miniseries/")
+                requestedOrientation = if (isMiniSeries) {
+                    ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                }
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 toggleSystemBars(hide = true)
             }
@@ -195,6 +286,71 @@ class MainActivity : AppCompatActivity() {
         checkAppUpdate()
     }
 
+    private fun setupEdgeToEdgeInsets() {
+        val baseOfflinePad = (32 * resources.displayMetrics.density).toInt()
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, windowInsets ->
+            val barsAndIme = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
+            )
+            swipeRefresh.setPadding(
+                barsAndIme.left,
+                barsAndIme.top,
+                barsAndIme.right,
+                barsAndIme.bottom
+            )
+            offlineLayout.setPadding(
+                baseOfflinePad + barsAndIme.left,
+                baseOfflinePad + barsAndIme.top,
+                baseOfflinePad + barsAndIme.right,
+                baseOfflinePad + barsAndIme.bottom
+            )
+            windowInsets
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyThemeChrome(light: Boolean) {
+        isLightTheme = light
+        val bgColor = if (light) Color.parseColor("#F4F4F7") else Color.parseColor("#0D0D11")
+        val surfaceColor = if (light) Color.parseColor("#FFFFFF") else Color.parseColor("#16161D")
+        rootContainer.setBackgroundColor(bgColor)
+        swipeRefresh.setProgressBackgroundColorSchemeColor(surfaceColor)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            window.statusBarColor = bgColor
+            window.navigationBarColor = bgColor
+        }
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = light
+        controller.isAppearanceLightNavigationBars = light
+    }
+
+    private fun updateSwipeRefreshEnabled(url: String?) {
+        if (customView != null) {
+            swipeRefresh.isEnabled = false
+            return
+        }
+        val path = try {
+            Uri.parse(url ?: "").path ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        val isPlayerPage = playerRouteRegex.matches(path)
+        swipeRefresh.isEnabled = !isPlayerPage
+    }
+
+    private fun openExternalUri(uri: Uri) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+            }
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            // No hay aplicación instalada para manejar este enlace.
+        } catch (_: Exception) {
+            // Ignora errores de esquema malformado.
+        }
+    }
+
     private fun isHostAllowed(host: String, list: Set<String>): Boolean {
         return list.any { domain -> host == domain || host.endsWith(".$domain") }
     }
@@ -206,10 +362,11 @@ class MainActivity : AppCompatActivity() {
         customView = null
         customViewCallback?.onCustomViewHidden()
         customViewCallback = null
-        swipeRefresh.isEnabled = true
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         toggleSystemBars(hide = false)
+        applyThemeChrome(isLightTheme)
+        updateSwipeRefreshEnabled(webView.url)
     }
 
     private fun toggleSystemBars(hide: Boolean) {
@@ -223,36 +380,100 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isNewerVersion(remote: String, current: String): Boolean {
+        val rParts = remote.trimStart('v', 'V').split('.').map { it.toIntOrNull() ?: 0 }
+        val cParts = current.trimStart('v', 'V').split('.').map { it.toIntOrNull() ?: 0 }
+        val maxLen = maxOf(rParts.size, cParts.size)
+        for (i in 0 until maxLen) {
+            val rv = rParts.getOrElse(i) { 0 }
+            val cv = cParts.getOrElse(i) { 0 }
+            if (rv != cv) return rv > cv
+        }
+        return false
+    }
+
     private fun checkAppUpdate() {
         Thread {
+            var conn: HttpURLConnection? = null
             try {
-                val conn = URL(BuildConfig.VERSION_URL).openConnection() as HttpURLConnection
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
+                conn = (URL(BuildConfig.VERSION_URL).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 6000
+                    readTimeout = 6000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "RavenAndroidApp/${BuildConfig.VERSION_NAME}")
+                }
                 if (conn.responseCode != 200) return@Thread
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
                 val json = JSONObject(body)
-                val latest = json.optString("version", "").trim()
-                val apkUrl = json.optString("apk_url", "").trim()
-                val notes = json.optString("notes", "").trim()
 
-                if (latest.isNotEmpty() && latest != BuildConfig.VERSION_NAME && apkUrl.startsWith("https://")) {
+                // Soporta GitHub Releases API (tag_name + assets) y fallback JSON simple (version + apk_url).
+                val rawTag = json.optString("tag_name", json.optString("version", "")).trim()
+                val latest = rawTag.trimStart('v', 'V')
+                var apkUrl = json.optString("apk_url", "").trim()
+                if (apkUrl.isEmpty()) {
+                    val assets = json.optJSONArray("assets")
+                    if (assets != null) {
+                        for (i in 0 until assets.length()) {
+                            val asset = assets.optJSONObject(i) ?: continue
+                            val name = asset.optString("name", "")
+                            val dl = asset.optString("browser_download_url", "")
+                            if (name.endsWith(".apk", ignoreCase = true) && dl.startsWith("https://")) {
+                                apkUrl = dl
+                                break
+                            }
+                        }
+                    }
+                }
+                if (apkUrl.isEmpty()) {
+                    apkUrl = json.optString("html_url", "").trim()
+                }
+                val notes = json.optString("body", json.optString("notes", "")).trim()
+
+                if (latest.isNotEmpty() && isNewerVersion(latest, BuildConfig.VERSION_NAME) && apkUrl.startsWith("https://")) {
                     runOnUiThread {
-                        if (isFinishing) return@runOnUiThread
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        val cleanNotes = if (notes.length > 320) notes.take(317) + "…" else notes
                         AlertDialog.Builder(this)
-                            .setTitle("Nueva versión de Raven ($latest)")
-                            .setMessage(if (notes.isNotEmpty()) notes else "Hay una actualización disponible para descargar gratis.")
+                            .setTitle("Nueva versión de Raven (v$latest)")
+                            .setMessage(
+                                if (cleanNotes.isNotEmpty()) cleanNotes
+                                else "Hay una actualización disponible con mejoras y correcciones."
+                            )
                             .setPositiveButton("Descargar") { _, _ ->
-                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl)))
+                                openExternalUri(Uri.parse(apkUrl))
                             }
                             .setNegativeButton("Más tarde", null)
                             .show()
                     }
                 }
             } catch (_: Exception) {
-                // Silencioso si no hay conexión o version.json aún no está publicado.
+                // Silencioso si no hay conexión o límite temporal de red.
+            } finally {
+                conn?.disconnect()
             }
         }.start()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && customView != null) {
+            try {
+                enterPictureInPictureMode(PictureInPictureParams.Builder().build())
+            } catch (_: Exception) {
+                // El dispositivo no soporta PiP o fue denegado por el usuario.
+            }
+        }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (!isInPictureInPictureMode && customView != null) {
+            toggleSystemBars(hide = true)
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -262,11 +483,64 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        webView.onPause()
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        if (!inPip) {
+            webView.onPause()
+        }
     }
 
     override fun onResume() {
         super.onResume()
         webView.onResume()
+    }
+
+    override fun onDestroy() {
+        try {
+            webView.stopLoading()
+            webView.removeJavascriptInterface("RavenApp")
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.clearHistory()
+            webView.removeAllViews()
+            webView.destroy()
+        } catch (_: Exception) {
+        }
+        super.onDestroy()
+    }
+
+    inner class RavenBridge {
+        @JavascriptInterface
+        fun share(title: String?, text: String?, url: String?) {
+            val cleanUrl = (url ?: "").trim()
+            if (!cleanUrl.startsWith("https://") && !cleanUrl.startsWith("http://")) return
+            val shareBody = buildString {
+                if (!text.isNullOrBlank()) {
+                    append(text.trim())
+                    append("\n")
+                }
+                append(cleanUrl)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, title?.trim().orEmpty().ifEmpty { "Raven" })
+                    putExtra(Intent.EXTRA_TEXT, shareBody)
+                }
+                try {
+                    startActivity(Intent.createChooser(sendIntent, "Compartir en…"))
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun setTheme(mode: String?) {
+            val light = mode?.equals("light", ignoreCase = true) == true
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    applyThemeChrome(light)
+                }
+            }
+        }
     }
 }
