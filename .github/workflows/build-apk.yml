@@ -65,12 +65,11 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.1.0' }}
-          name: Raven Android ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.1.0' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.2.0' }}
+          name: Raven Android ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.2.0' }}
           body: |
-            Instalador oficial y gratuito de **Raven** para Android (con firma permanente para actualizaciones directas en 1 toque).
-            - Nueva sección **Mini Series IA** con soporte vertical 9:16 y horizontal 16:9.
-            - Corrección de barras en **Android 15** (Edge-to-Edge) y adaptación automática al tema oscuro/claro.
-            - Corrección de reproductores iframe (mirrors PeeStream, YouTube Shorts, Vimeo) + filtro anti-popups reforzado.
-            - Modo **Picture-in-Picture (PiP)** en pantalla completa, botón **Compartir** nativo y avisos de actualización desde GitHub Releases.
+            Instalador oficial y gratuito de **Raven** para Android (actualización directa en 1 toque sobre v1.1.0+).
+            - **Scroll fluido corregido:** nuevo contenedor táctil que elimina tirones, respeta carruseles horizontales y corrige márgenes en Android 15.
+            - **Historial inteligente:** las películas y episodios se guardan recién al darle Play (ya no al solo abrir la ficha).
+            - **Progreso de reproducción:** barra y tiempo visto en *Seguir viendo* y *Mi perfil*, con ajuste rápido de minuto.
           files: dist/Raven.apk

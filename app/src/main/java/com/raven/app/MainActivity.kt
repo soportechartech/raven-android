@@ -33,7 +33,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -41,8 +40,9 @@ import java.net.URL
 class MainActivity : AppCompatActivity() {
 
     private lateinit var rootContainer: FrameLayout
+    private lateinit var contentContainer: FrameLayout
     private lateinit var webView: WebView
-    private lateinit var swipeRefresh: SwipeRefreshLayout
+    private lateinit var swipeRefresh: RavenSwipeRefreshLayout
     private lateinit var splashOverlay: View
     private lateinit var offlineLayout: LinearLayout
     private lateinit var fullscreenContainer: FrameLayout
@@ -50,6 +50,7 @@ class MainActivity : AppCompatActivity() {
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var isLightTheme: Boolean = false
+    private var pullRefreshLocked: Boolean = false
 
     // Dominios principales permitidos en el marco superior del WebView.
     private val allowedInternalHosts = setOf(
@@ -82,6 +83,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         rootContainer = findViewById(R.id.rootContainer)
+        contentContainer = findViewById(R.id.contentContainer)
         webView = findViewById(R.id.webView)
         swipeRefresh = findViewById(R.id.swipeRefresh)
         splashOverlay = findViewById(R.id.splashOverlay)
@@ -105,11 +107,16 @@ class MainActivity : AppCompatActivity() {
         swipeRefresh.setColorSchemeColors(0xFF8B5CF6.toInt())
         swipeRefresh.setProgressBackgroundColorSchemeColor(0xFF16161D.toInt())
         swipeRefresh.setOnChildScrollUpCallback { _, _ ->
-            webView.scrollY > 0 || customView != null
+            pullRefreshLocked || customView != null || webView.scrollY > 0 || webView.canScrollVertically(-1)
         }
         swipeRefresh.setOnRefreshListener {
             webView.reload()
         }
+
+        webView.isVerticalScrollBarEnabled = true
+        webView.isHorizontalScrollBarEnabled = false
+        webView.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+        webView.isNestedScrollingEnabled = true
 
         val settings = webView.settings
         settings.javaScriptEnabled = true
@@ -287,22 +294,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupEdgeToEdgeInsets() {
-        val baseOfflinePad = (32 * resources.displayMetrics.density).toInt()
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, windowInsets ->
             val barsAndIme = windowInsets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
             )
-            swipeRefresh.setPadding(
+            contentContainer.setPadding(
                 barsAndIme.left,
                 barsAndIme.top,
                 barsAndIme.right,
                 barsAndIme.bottom
-            )
-            offlineLayout.setPadding(
-                baseOfflinePad + barsAndIme.left,
-                baseOfflinePad + barsAndIme.top,
-                baseOfflinePad + barsAndIme.right,
-                baseOfflinePad + barsAndIme.bottom
             )
             windowInsets
         }
@@ -325,7 +325,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateSwipeRefreshEnabled(url: String?) {
-        if (customView != null) {
+        if (customView != null || pullRefreshLocked) {
             swipeRefresh.isEnabled = false
             return
         }
@@ -539,6 +539,16 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
                     applyThemeChrome(light)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun setPullToRefreshLocked(locked: Boolean) {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    pullRefreshLocked = locked
+                    updateSwipeRefreshEnabled(webView.url)
                 }
             }
         }

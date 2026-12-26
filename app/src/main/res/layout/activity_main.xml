@@ -6,62 +6,70 @@
     android:background="@color/raven_bg"
     android:fitsSystemWindows="false">
 
-    <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
-        android:id="@+id/swipeRefresh"
+    <FrameLayout
+        android:id="@+id/contentContainer"
         android:layout_width="match_parent"
         android:layout_height="match_parent">
 
-        <WebView
-            android:id="@+id/webView"
+        <com.raven.app.RavenSwipeRefreshLayout
+            android:id="@+id/swipeRefresh"
             android:layout_width="match_parent"
-            android:layout_height="match_parent" />
+            android:layout_height="match_parent">
 
-    </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+            <WebView
+                android:id="@+id/webView"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:overScrollMode="ifContentScrolls"
+                android:scrollbars="vertical" />
 
-    <!-- Pantalla sin conexión -->
-    <LinearLayout
-        android:id="@+id/offlineLayout"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:background="@color/raven_bg"
-        android:gravity="center"
-        android:orientation="vertical"
-        android:padding="32dp"
-        android:visibility="gone">
+        </com.raven.app.RavenSwipeRefreshLayout>
 
-        <ImageView
-            android:layout_width="86dp"
-            android:layout_height="72dp"
-            android:contentDescription="@string/app_name"
-            android:src="@drawable/splash_emblem" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="Sin conexión a internet"
-            android:textColor="@color/raven_text"
-            android:textSize="20sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+        <!-- Pantalla sin conexión -->
+        <LinearLayout
+            android:id="@+id/offlineLayout"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/raven_bg"
             android:gravity="center"
-            android:text="Revisá tu Wi-Fi o datos móviles e intentá de nuevo."
-            android:textColor="@color/raven_muted"
-            android:textSize="14sp" />
+            android:orientation="vertical"
+            android:padding="32dp"
+            android:visibility="gone">
 
-        <Button
-            android:id="@+id/retryButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:backgroundTint="@color/raven_primary"
-            android:text="Reintentar"
-            android:textColor="#FFFFFF" />
-    </LinearLayout>
+            <ImageView
+                android:layout_width="86dp"
+                android:layout_height="72dp"
+                android:contentDescription="@string/app_name"
+                android:src="@drawable/splash_emblem" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="Sin conexión a internet"
+                android:textColor="@color/raven_text"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center"
+                android:text="Revisá tu Wi-Fi o datos móviles e intentá de nuevo."
+                android:textColor="@color/raven_muted"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/retryButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:backgroundTint="@color/raven_primary"
+                android:text="Reintentar"
+                android:textColor="#FFFFFF" />
+        </LinearLayout>
+    </FrameLayout>
 
     <!-- Pantalla Splash inicial -->
     <LinearLayout
