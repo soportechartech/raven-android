@@ -1,6 +1,7 @@
 package com.raven.app
 
 import android.annotation.SuppressLint
+import android.app.Dialog
 import android.app.PictureInPictureParams
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -8,12 +9,15 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Message
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -26,16 +30,23 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
-import androidx.appcompat.app.AlertDialog
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.google.android.material.progressindicator.LinearProgressIndicator
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity() {
 
@@ -51,6 +62,20 @@ class MainActivity : AppCompatActivity() {
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var isLightTheme: Boolean = false
     private var pullRefreshLocked: Boolean = false
+    private var pendingInstallApk: File? = null
+    private var activeUpdateDialog: Dialog? = null
+
+    private val installPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val apk = pendingInstallApk
+        if (apk != null && apk.exists()) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
+                pendingInstallApk = null
+                launchApkInstaller(apk)
+            }
+        }
+    }
 
     // Dominios principales permitidos en el marco superior del WebView.
     private val allowedInternalHosts = setOf(
@@ -392,8 +417,19 @@ class MainActivity : AppCompatActivity() {
         return false
     }
 
+    private fun cleanupOldApks() {
+        try {
+            val dir = File(cacheDir, "updates")
+            if (dir.exists()) {
+                dir.listFiles()?.forEach { it.delete() }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun checkAppUpdate() {
         Thread {
+            cleanupOldApks()
             var conn: HttpURLConnection? = null
             try {
                 conn = (URL(BuildConfig.VERSION_URL).openConnection() as HttpURLConnection).apply {
@@ -424,26 +460,12 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-                if (apkUrl.isEmpty()) {
-                    apkUrl = json.optString("html_url", "").trim()
-                }
                 val notes = json.optString("body", json.optString("notes", "")).trim()
 
                 if (latest.isNotEmpty() && isNewerVersion(latest, BuildConfig.VERSION_NAME) && apkUrl.startsWith("https://")) {
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
-                        val cleanNotes = if (notes.length > 320) notes.take(317) + "…" else notes
-                        AlertDialog.Builder(this)
-                            .setTitle("Nueva versión de Raven (v$latest)")
-                            .setMessage(
-                                if (cleanNotes.isNotEmpty()) cleanNotes
-                                else "Hay una actualización disponible con mejoras y correcciones."
-                            )
-                            .setPositiveButton("Descargar") { _, _ ->
-                                openExternalUri(Uri.parse(apkUrl))
-                            }
-                            .setNegativeButton("Más tarde", null)
-                            .show()
+                        showUpdateDialog(latest, apkUrl, notes)
                     }
                 }
             } catch (_: Exception) {
@@ -452,6 +474,281 @@ class MainActivity : AppCompatActivity() {
                 conn?.disconnect()
             }
         }.start()
+    }
+
+    private fun formatReleaseNotes(raw: String): String {
+        val cleanedLines = raw.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { line ->
+                val noMd = line
+                    .replace("**", "")
+                    .replace("__", "")
+                    .replace("`", "")
+                when {
+                    noMd.startsWith("- ") -> "• " + noMd.removePrefix("- ").trim()
+                    noMd.startsWith("* ") -> "• " + noMd.removePrefix("* ").trim()
+                    else -> noMd
+                }
+            }
+        val joined = cleanedLines.joinToString("\n")
+        return if (joined.isNotEmpty()) joined else "• Mejoras de rendimiento, estabilidad y nuevas funciones en Raven."
+    }
+
+    private fun showUpdateDialog(latest: String, apkUrl: String, rawNotes: String) {
+        activeUpdateDialog?.dismiss()
+
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.setContentView(R.layout.dialog_update)
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+
+        val maxWidth = (420 * resources.displayMetrics.density).toInt()
+        val desiredWidth = minOf((resources.displayMetrics.widthPixels * 0.90f).toInt(), maxWidth)
+        dialog.window?.setLayout(desiredWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+        dialog.setCanceledOnTouchOutside(true)
+
+        val versionBadge = dialog.findViewById<TextView>(R.id.updateVersionBadge)
+        val notesText = dialog.findViewById<TextView>(R.id.updateNotes)
+        val progressBox = dialog.findViewById<LinearLayout>(R.id.updateProgressBox)
+        val progressLabel = dialog.findViewById<TextView>(R.id.updateProgressLabel)
+        val progressMeta = dialog.findViewById<TextView>(R.id.updateProgressMeta)
+        val progressBar = dialog.findViewById<LinearProgressIndicator>(R.id.updateProgressBar)
+        val errorText = dialog.findViewById<TextView>(R.id.updateErrorText)
+        val btnLater = dialog.findViewById<TextView>(R.id.btnUpdateLater)
+        val btnNow = dialog.findViewById<TextView>(R.id.btnUpdateNow)
+
+        versionBadge.text = "v${BuildConfig.VERSION_NAME}  →  v$latest"
+        notesText.text = formatReleaseNotes(rawNotes)
+
+        val cancelled = AtomicBoolean(false)
+        var isDownloading = false
+        var downloadedFile: File? = null
+
+        btnLater.setOnClickListener {
+            if (isDownloading) {
+                cancelled.set(true)
+            }
+            dialog.dismiss()
+        }
+
+        btnNow.setOnClickListener {
+            val ready = downloadedFile
+            if (ready != null && ready.exists()) {
+                triggerApkInstall(ready, errorText, btnNow)
+                return@setOnClickListener
+            }
+            if (isDownloading) return@setOnClickListener
+
+            isDownloading = true
+            cancelled.set(false)
+            dialog.setCancelable(false)
+            dialog.setCanceledOnTouchOutside(false)
+            errorText.visibility = View.GONE
+            progressBox.visibility = View.VISIBLE
+            progressLabel.text = "Conectando con el servidor…"
+            progressMeta.text = ""
+            progressBar.isIndeterminate = true
+            btnNow.isEnabled = false
+            btnNow.alpha = 0.65f
+            btnNow.text = "Descargando…"
+            btnLater.text = "Cancelar"
+
+            downloadApkInApp(
+                apkUrl = apkUrl,
+                version = latest,
+                cancelled = cancelled,
+                onProgress = { downloadedBytes, totalBytes ->
+                    runOnUiThread {
+                        if (!dialog.isShowing || cancelled.get()) return@runOnUiThread
+                        val mbDone = downloadedBytes / (1024.0 * 1024.0)
+                        if (totalBytes > 0) {
+                            val pct = ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                            val mbTotal = totalBytes / (1024.0 * 1024.0)
+                            progressBar.isIndeterminate = false
+                            progressBar.setProgressCompat(pct, true)
+                            progressLabel.text = "Descargando Raven v$latest…"
+                            progressMeta.text = String.format(Locale.US, "%d%% · %.1f / %.1f MB", pct, mbDone, mbTotal)
+                        } else {
+                            progressBar.isIndeterminate = true
+                            progressLabel.text = "Descargando Raven v$latest…"
+                            progressMeta.text = String.format(Locale.US, "%.1f MB", mbDone)
+                        }
+                    }
+                },
+                onSuccess = { apkFile ->
+                    runOnUiThread {
+                        isDownloading = false
+                        downloadedFile = apkFile
+                        if (!dialog.isShowing) return@runOnUiThread
+                        dialog.setCancelable(true)
+                        progressBar.isIndeterminate = false
+                        progressBar.setProgressCompat(100, true)
+                        progressLabel.text = "Descarga completada"
+                        progressMeta.text = "100%"
+                        btnNow.isEnabled = true
+                        btnNow.alpha = 1f
+                        btnNow.text = "Instalar ahora"
+                        btnLater.text = "Cerrar"
+                        triggerApkInstall(apkFile, errorText, btnNow)
+                    }
+                },
+                onError = { message ->
+                    runOnUiThread {
+                        isDownloading = false
+                        if (!dialog.isShowing) return@runOnUiThread
+                        dialog.setCancelable(true)
+                        dialog.setCanceledOnTouchOutside(true)
+                        progressBox.visibility = View.GONE
+                        errorText.visibility = View.VISIBLE
+                        errorText.text = message
+                        btnNow.isEnabled = true
+                        btnNow.alpha = 1f
+                        btnNow.text = "Reintentar"
+                        btnLater.text = "Más tarde"
+                    }
+                }
+            )
+        }
+
+        activeUpdateDialog = dialog
+        dialog.show()
+    }
+
+    private fun downloadApkInApp(
+        apkUrl: String,
+        version: String,
+        cancelled: AtomicBoolean,
+        onProgress: (Long, Long) -> Unit,
+        onSuccess: (File) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        Thread {
+            var conn: HttpURLConnection? = null
+            var tempFile: File? = null
+            try {
+                var currentUrl = apkUrl
+                var redirects = 0
+                while (redirects < 6) {
+                    conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 15000
+                        readTimeout = 20000
+                        instanceFollowRedirects = false
+                        setRequestProperty("User-Agent", "RavenAndroidApp/${BuildConfig.VERSION_NAME}")
+                    }
+                    val code = conn.responseCode
+                    if (code in 301..308 && code != 304) {
+                        val next = conn.getHeaderField("Location")
+                        conn.disconnect()
+                        if (next.isNullOrBlank()) throw IllegalStateException("Redirección sin destino")
+                        currentUrl = URL(URL(currentUrl), next).toString()
+                        redirects++
+                    } else {
+                        break
+                    }
+                }
+
+                val activeConn = conn ?: throw IllegalStateException("No se pudo conectar")
+                if (activeConn.responseCode != HttpURLConnection.HTTP_OK) {
+                    throw IllegalStateException("El servidor respondió con código ${activeConn.responseCode}")
+                }
+
+                val totalBytes = activeConn.contentLengthLong
+                val updatesDir = File(cacheDir, "updates").apply { mkdirs() }
+                val safeVer = version.replace(Regex("[^0-9A-Za-z._-]"), "")
+                val outFile = File(updatesDir, "Raven-v$safeVer.apk")
+                tempFile = File(updatesDir, "Raven-v$safeVer.tmp")
+
+                var downloaded = 0L
+                var lastEmit = 0L
+                activeConn.inputStream.use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            if (cancelled.get()) {
+                                tempFile?.delete()
+                                return@Thread
+                            }
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmit >= 120L || (totalBytes > 0 && downloaded >= totalBytes)) {
+                                lastEmit = now
+                                onProgress(downloaded, totalBytes)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+
+                if (cancelled.get()) {
+                    tempFile?.delete()
+                    return@Thread
+                }
+
+                // Valida firma ZIP ("PK") para asegurar que es un APK íntegro y no un error HTML.
+                val header = ByteArray(2)
+                tempFile.inputStream().use { it.read(header) }
+                if (downloaded < 100_000L || header[0] != 0x50.toByte() || header[1] != 0x4B.toByte()) {
+                    tempFile.delete()
+                    throw IllegalStateException("El archivo descargado no es un instalador válido.")
+                }
+
+                if (outFile.exists()) outFile.delete()
+                if (!tempFile.renameTo(outFile)) {
+                    tempFile.copyTo(outFile, overwrite = true)
+                    tempFile.delete()
+                }
+                onSuccess(outFile)
+            } catch (e: Exception) {
+                tempFile?.delete()
+                if (!cancelled.get()) {
+                    onError("No se pudo descargar la actualización. Revisá tu conexión e intentá de nuevo.")
+                }
+            } finally {
+                conn?.disconnect()
+            }
+        }.start()
+    }
+
+    private fun triggerApkInstall(apkFile: File, errorText: TextView, btnNow: TextView) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            pendingInstallApk = apkFile
+            errorText.visibility = View.VISIBLE
+            errorText.text = "Activá “Permitir desde esta fuente” para Raven y volvé atrás: la instalación arrancará sola."
+            btnNow.text = "Permitir e instalar"
+            try {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                )
+                installPermissionLauncher.launch(intent)
+            } catch (_: Exception) {
+                errorText.text = "Habilitá el permiso de instalación para Raven en Ajustes y tocá Instalar ahora."
+            }
+            return
+        }
+        launchApkInstaller(apkFile)
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        try {
+            val apkUri = FileProvider.getUriForFile(
+                this,
+                "${BuildConfig.APPLICATION_ID}.fileprovider",
+                apkFile
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            // Si algún fabricante bloquea el intent, mantiene el diálogo para reintentar.
+        }
     }
 
     override fun onUserLeaveHint() {
@@ -496,6 +793,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         try {
+            activeUpdateDialog?.dismiss()
+            activeUpdateDialog = null
             webView.stopLoading()
             webView.removeJavascriptInterface("RavenApp")
             (webView.parent as? ViewGroup)?.removeView(webView)

@@ -65,11 +65,10 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.2.0' }}
-          name: Raven Android ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.2.0' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.3.0' }}
+          name: Raven Android ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.3.0' }}
           body: |
-            Instalador oficial y gratuito de **Raven** para Android (actualización directa en 1 toque sobre v1.1.0+).
-            - **Scroll fluido corregido:** nuevo contenedor táctil que elimina tirones, respeta carruseles horizontales y corrige márgenes en Android 15.
-            - **Historial inteligente:** las películas y episodios se guardan recién al darle Play (ya no al solo abrir la ficha).
-            - **Progreso de reproducción:** barra y tiempo visto en *Seguir viendo* y *Mi perfil*, con ajuste rápido de minuto.
+            - Nuevo actualizador integrado en la app con diseño Raven, barra de progreso en vivo e instalación directa sin abrir el navegador.
+            - Seguimiento automático e invisible del historial sin barras manuales debajo del reproductor.
+            - Scroll fluido y firma oficial permanente para actualizar en 1 toque.
           files: dist/Raven.apk
