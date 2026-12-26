@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Raven" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/raven_primary</item>
+        <item name="colorPrimaryVariant">@color/raven_primary</item>
+        <item name="colorSecondary">@color/raven_accent</item>
+        <item name="android:statusBarColor">@color/raven_bg</item>
+        <item name="android:navigationBarColor">@color/raven_bg</item>
+        <item name="android:windowBackground">@color/raven_bg</item>
+    </style>
+</resources>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="raven_bg">#0D0D11</color>
+    <color name="raven_surface">#16161D</color>
+    <color name="raven_text">#F1F1F5</color>
+    <color name="raven_muted">#9A9AA8</color>
+    <color name="raven_primary">#8B5CF6</color>
+    <color name="raven_accent">#C084FC</color>
+</resources>
